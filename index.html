@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Shardwatch</title>
+<style>
+html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0d0818; touch-action: none; overscroll-behavior: none; }
+#canvas { display: block; outline: none; touch-action: none; -webkit-user-select: none; user-select: none; }
+#boot { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+	background: radial-gradient(ellipse at 50% 40%, #2a1a44 0%, #0d0818 70%); color: #fff6e4; font: 16px/1.45 system-ui, sans-serif; text-align: center; padding: 24px; box-sizing: border-box; }
+#boot h1 { margin: 0; font: 700 clamp(30px, 9vw, 56px)/1.1 Georgia, serif; letter-spacing: .08em; color: #f7c863; }
+#bar { width: min(420px, 80vw); height: 10px; border-radius: 6px; background: #ffffff1c; overflow: hidden; }
+#fill { width: 0; height: 100%; background: linear-gradient(90deg, #f0a828, #fff2b8); }
+#note { opacity: .75; font-size: 13px; }
+#fail { display: none; max-width: 520px; background: #4a2334; border: 1px solid #c4567a; border-radius: 10px; padding: 16px 20px; }
+</style>
+<link rel="icon" type="image/png" href="index.icon.png">
+<link rel="apple-touch-icon" href="index.apple-touch-icon.png">
+<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
+<link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
+
+</head>
+<body>
+<canvas id="canvas">This game needs a browser with canvas support.</canvas>
+<noscript><div id="boot">Shardwatch needs JavaScript.</div></noscript>
+<div id="boot">
+	<h1>SHARDWATCH</h1>
+	<div id="bar"><div id="fill"></div></div>
+	<div id="note">Loading…</div>
+	<div id="fail"></div>
+</div>
+<script src="index.js"></script>
+<script>
+(function () {
+	const config = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":false,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":45682708,"index.wasm":1350802},"focusCanvas":true,"gdextensionLibs":["libshardwatch_native.web.template_release.wasm32.nothreads.wasm"],"godotPoolSize":4};
+	const SIZES = {"index.pck": 45682708, "index.side.wasm": 36021148, "index.wasm": 1350802, "libshardwatch_native.web.template_release.wasm32.nothreads.wasm": 141742};
+	const $ = (id) => document.getElementById(id);
+	function fail(text) {
+		$('bar').style.display = 'none';
+		$('note').style.display = 'none';
+		$('fail').style.display = 'block';
+		$('fail').textContent = text;
+	}
+
+	const probe = document.createElement('canvas').getContext('webgl2');
+	if (!probe) {
+		fail('Shardwatch needs WebGL 2, which this browser does not offer here. Try a current Chrome, Edge, Firefox or Safari, and check that hardware acceleration is switched on.');
+		return;
+	}
+	const lose = probe.getExtension('WEBGL_lose_context');
+	if (lose) lose.loseContext();
+	const missing = Engine.getMissingFeatures({ threads: false });
+	if (missing.length) {
+		fail('This browser cannot run the game: ' + missing.join(' '));
+		return;
+	}
+
+	// real progress: count the bytes of every file the engine fetches, against their sizes on disk
+	const total = Object.values(SIZES).reduce((a, b) => a + b, 0);
+	const got = {};
+	function show() {
+		const sum = Object.values(got).reduce((a, b) => a + b, 0);
+		const share = total ? Math.min(1, sum / total) : 0;
+		$('fill').style.width = (share * 100).toFixed(1) + '%';
+		$('note').textContent = share < 1
+			? 'Loading ' + (sum / 1048576).toFixed(0) + ' of ' + (total / 1048576).toFixed(0) + ' MB'
+			: 'Raising the watchtower…';
+	}
+	const plain = window.fetch.bind(window);
+	window.fetch = function (input, init) {
+		const url = typeof input === 'string' ? input : input.url;
+		const name = url.split('?')[0].split('/').pop();
+		if (!(name in SIZES)) return plain(input, init);
+		return plain(input, init).then((res) => {
+			if (!res.ok || !res.body) return res;
+			const reader = res.body.getReader();
+			got[name] = 0;
+			const body = new ReadableStream({
+				pull: (out) => reader.read().then(({ done, value }) => {
+					if (done) { out.close(); return; }
+					got[name] += value.byteLength;
+					show();
+					out.enqueue(value);
+				}),
+				cancel: (why) => reader.cancel(why),
+			});
+			return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+		});
+	};
+
+	// the film's later acts follow once the game is running; the intro waits for them if it gets there first
+	function films(engine) {
+		window.swFilms = 'loading';
+		const get = (tries) => plain('films.pck')
+			.then((res) => { if (!res.ok) throw new Error('films.pck: ' + res.status); return res.arrayBuffer(); })
+			.then((buf) => { engine.copyToFS('/tmp/films.pck', buf); window.swFilms = 'ready'; })
+			.catch((err) => {
+				if (tries > 1) return new Promise((r) => setTimeout(r, 3000)).then(() => get(tries - 1));
+				window.swFilms = 'failed';
+				console.warn(err);
+			});
+		get(3);
+	}
+
+	const engine = new Engine(config);
+	engine.startGame().then(() => {
+		window.fetch = plain;
+		requestAnimationFrame(() => requestAnimationFrame(() => { $('boot').remove(); films(engine); }));
+	}, (err) => {
+		console.error(err);
+		fail('The game could not start: ' + (err && err.message ? err.message : err));
+	});
+
+	// browsers keep audio silent until a gesture; the engine resumes it, this covers touch-only devices
+	const canvas = $('canvas');
+	canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+}());
+</script>
+</body>
+</html>
+
